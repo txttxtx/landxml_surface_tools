@@ -1,0 +1,44 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Derive version from tag
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+
+      - name: Check metadata.txt matches the tag
+        run: |
+          META=$(grep -E '^version=' landxml_surface_tools/metadata.txt | cut -d= -f2 | tr -d '[:space:]')
+          if [ "$META" != "$VERSION" ]; then
+            echo "metadata.txt version ($META) does not match tag ($VERSION)"
+            exit 1
+          fi
+
+      - name: Syntax check
+        run: python -m compileall -q landxml_surface_tools
+
+      - name: Sync docs into the package
+        run: cp README.md LICENSE landxml_surface_tools/
+
+      - name: Build plugin zip
+        run: |
+          zip -r "landxml_surface_tools-${VERSION}.zip" landxml_surface_tools \
+            -x '*__pycache__*' '*.pyc'
+          unzip -l "landxml_surface_tools-${VERSION}.zip"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: landxml_surface_tools-*.zip
+          generate_release_notes: true

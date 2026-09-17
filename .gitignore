@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+*.zip
+build/
+dist/
+.idea/
+.vscode/
+.DS_Store
