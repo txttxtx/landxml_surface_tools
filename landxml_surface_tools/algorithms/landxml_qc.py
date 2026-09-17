@@ -4,15 +4,24 @@ Quality control for a LandXML TIN surface.
 Validates the file structure and declared units, and optionally compares the
 surface back against the raster it was generated from, reporting bias, RMS,
 unit mix-ups and the worst residuals as a point layer.
+
+Parsing uses QXmlStreamReader from Qt rather than xml.etree: it ships with
+QGIS, streams the file instead of loading it whole, and does not resolve
+external entities.
 """
 
 import math
 import os
-import xml.etree.ElementTree as ET
 
 import numpy as np
 
-from qgis.PyQt.QtCore import QCoreApplication, QVariant
+from qgis.PyQt.QtCore import (
+    QCoreApplication,
+    QFile,
+    QIODevice,
+    QVariant,
+    QXmlStreamReader,
+)
 from qgis.core import (
     QgsCoordinateTransform,
     QgsFeature,
@@ -42,8 +51,26 @@ M_TO_FTUS = 3937.0 / 1200.0  # 3.28083333...
 RATIO_TOL = 0.02             # how close a ratio must be to flag a unit mismatch
 
 
-def strip_ns(tag):
-    return tag.split("}")[-1] if "}" in tag else tag
+def _enum(cls, group, member):
+    """Enum access that works on both PyQt5 and PyQt6 (Qt5 / Qt6 builds)."""
+    return getattr(getattr(cls, group, cls), member)
+
+
+TOKEN_START = _enum(QXmlStreamReader, "TokenType", "StartElement")
+TOKEN_END = _enum(QXmlStreamReader, "TokenType", "EndElement")
+MODE_READONLY = _enum(QIODevice, "OpenModeFlag", "ReadOnly")
+NUMBER_INTEGER = _enum(QgsProcessingParameterNumber, "Type", "Integer")
+NUMBER_DOUBLE = _enum(QgsProcessingParameterNumber, "Type", "Double")
+WKB_POINT = _enum(QgsWkbTypes, "Type", "Point")
+SOURCE_VECTOR_POINT = _enum(QgsProcessing, "SourceType", "TypeVectorPoint")
+
+# QgsField takes QMetaType on Qt6 builds, where QVariant.Type no longer exists.
+try:
+    FIELD_DOUBLE = QVariant.Double
+except AttributeError:  # pragma: no cover - Qt6 only
+    from qgis.PyQt.QtCore import QMetaType
+
+    FIELD_DOUBLE = QMetaType.Type.Double
 
 
 class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
@@ -125,7 +152,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             QgsProcessingParameterNumber(
                 self.SAMPLE,
                 self.tr("Maximum nodes to sample against the raster"),
-                type=QgsProcessingParameterNumber.Integer,
+                type=NUMBER_INTEGER,
                 defaultValue=200000,
                 minValue=1000,
             )
@@ -133,8 +160,8 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
         self.addParameter(
             QgsProcessingParameterNumber(
                 self.BIAS_TOL,
-                self.tr("Bias tolerance in surface units"),
-                type=QgsProcessingParameterNumber.Double,
+                self.tr("Bias tolerance in surface units (0 = skip the check)"),
+                type=NUMBER_DOUBLE,
                 defaultValue=0.02,
                 minValue=0.0,
             )
@@ -143,7 +170,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             QgsProcessingParameterNumber(
                 self.KEEP,
                 self.tr("Worst residuals to keep in the output layer"),
-                type=QgsProcessingParameterNumber.Integer,
+                type=NUMBER_INTEGER,
                 defaultValue=5000,
                 minValue=0,
             )
@@ -152,7 +179,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             QgsProcessingParameterFeatureSink(
                 self.OUTPUT,
                 self.tr("Residual points"),
-                type=QgsProcessing.TypeVectorPoint,
+                type=SOURCE_VECTOR_POINT,
                 optional=True,
                 createByDefault=True,
             )
@@ -180,6 +207,13 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             self._feedback.pushInfo(text)
 
     def _parse(self, path):
+        """Stream the file with Qt's XML reader.
+
+        QXmlStreamReader is used rather than xml.etree: it is part of Qt and
+        therefore always present in QGIS, it streams like iterparse, and it
+        does not resolve external entities, so hostile input cannot pull in
+        remote or local resources.
+        """
         points = {}
         faces = []
         surfaces = []
@@ -187,42 +221,81 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
         linear_unit = None
         in_pnts = False
         in_faces = False
+        malformed = 0
 
-        for event, elem in ET.iterparse(path, events=("start", "end")):
-            tag = strip_ns(elem.tag)
-            if event == "start":
-                if tag in ("Metric", "Imperial") and linear_unit is None:
-                    linear_unit = elem.get("linearUnit")
+        handle = QFile(path)
+        if not handle.open(MODE_READONLY):
+            raise QgsProcessingException(
+                self.tr("Cannot open {}").format(os.path.basename(path))
+            )
+
+        reader = QXmlStreamReader(handle)
+        try:
+            while not reader.atEnd():
+                token = reader.readNext()
+
+                if token == TOKEN_END:
+                    name = str(reader.name())
+                    if name == "Pnts":
+                        in_pnts = False
+                    elif name == "Faces":
+                        in_faces = False
+                    continue
+
+                if token != TOKEN_START:
+                    continue
+
+                tag = str(reader.name())
+                attrs = reader.attributes()
+
+                if tag in ("Metric", "Imperial"):
+                    if linear_unit is None:
+                        linear_unit = str(attrs.value("linearUnit")) or None
                 elif tag == "Surface":
-                    surfaces.append(elem.get("name", "<unnamed>"))
-                elif tag == "Definition" and surf_type is None:
-                    surf_type = elem.get("surfType")
+                    surfaces.append(str(attrs.value("name")) or "<unnamed>")
+                elif tag == "Definition":
+                    if surf_type is None:
+                        surf_type = str(attrs.value("surfType")) or None
                 elif tag == "Pnts":
                     in_pnts = True
                 elif tag == "Faces":
                     in_faces = True
-                continue
+                elif tag == "P" and in_pnts and len(surfaces) <= 1:
+                    pid = str(attrs.value("id"))
+                    parts = reader.readElementText().split()
+                    try:
+                        # LandXML order: northing easting elevation
+                        points[int(pid)] = (
+                            float(parts[1]),
+                            float(parts[0]),
+                            float(parts[2]),
+                        )
+                    except (ValueError, IndexError):
+                        malformed += 1
+                elif tag == "F" and in_faces and len(surfaces) <= 1:
+                    parts = reader.readElementText().split()
+                    try:
+                        faces.append(
+                            (int(parts[0]), int(parts[1]), int(parts[2]))
+                        )
+                    except (ValueError, IndexError):
+                        malformed += 1
 
-            if tag == "P" and in_pnts and len(surfaces) <= 1:
-                pid = elem.get("id")
-                parts = (elem.text or "").split()
-                if pid is not None and len(parts) >= 3:
-                    # LandXML order: northing easting elevation
-                    points[int(pid)] = (
-                        float(parts[1]),
-                        float(parts[0]),
-                        float(parts[2]),
+            if reader.hasError():
+                raise QgsProcessingException(
+                    self.tr("XML error on line {}: {}").format(
+                        reader.lineNumber(), reader.errorString()
                     )
-                elem.clear()
-            elif tag == "F" and in_faces and len(surfaces) <= 1:
-                parts = (elem.text or "").split()
-                if len(parts) >= 3:
-                    faces.append((int(parts[0]), int(parts[1]), int(parts[2])))
-                elem.clear()
-            elif tag == "Pnts":
-                in_pnts = False
-            elif tag == "Faces":
-                in_faces = False
+                )
+        finally:
+            handle.close()
+
+        if malformed:
+            self._log(
+                "WARN",
+                "{:,} <P> or <F> elements could not be read and were "
+                "skipped.".format(malformed),
+            )
 
         return points, faces, surfaces, surf_type, linear_unit
 
@@ -478,7 +551,13 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                     "while the raster is in feet.".format(med_ratio),
                 )
 
-        if abs(bias) > bias_tol:
+        if rms == 0.0:
+            self._log(
+                "INFO",
+                "Surface reproduces the raster exactly; no vertical difference "
+                "at any sampled node.",
+            )
+        elif bias_tol > 0 and abs(bias) > bias_tol:
             self._log(
                 "FAIL",
                 "Constant vertical bias of {:+.3f}. That is a vertical datum or "
@@ -560,27 +639,24 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
 
         feedback.pushInfo("")
         feedback.pushInfo(self.tr("--- Structure ---"))
-        try:
-            points, faces, surfaces, surf_type, linear_unit = self._parse(path)
-        except ET.ParseError as exc:
-            raise QgsProcessingException(self.tr("Not valid XML: {}").format(exc))
+        points, faces, surfaces, surf_type, linear_unit = self._parse(path)
 
         self._check_units(linear_unit, expected_idx)
         self._structure(points, faces, surfaces, surf_type)
         feedback.setProgress(30)
 
         self._fields = QgsFields()
-        self._fields.append(QgsField("z_surface", QVariant.Double))
-        self._fields.append(QgsField("z_raster", QVariant.Double))
-        self._fields.append(QgsField("dz", QVariant.Double))
-        self._fields.append(QgsField("abs_dz", QVariant.Double))
+        self._fields.append(QgsField("z_surface", FIELD_DOUBLE))
+        self._fields.append(QgsField("z_raster", FIELD_DOUBLE))
+        self._fields.append(QgsField("dz", FIELD_DOUBLE))
+        self._fields.append(QgsField("abs_dz", FIELD_DOUBLE))
 
         sink, sink_id = self.parameterAsSink(
             parameters,
             self.OUTPUT,
             context,
             self._fields,
-            QgsWkbTypes.Point,
+            WKB_POINT,
             surface_crs,
         )
 

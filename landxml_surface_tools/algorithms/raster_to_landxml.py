@@ -32,8 +32,14 @@ from qgis.core import (
     QgsProcessingParameterString,
 )
 
-UNIT_OPTIONS = ["Metre", "US survey foot", "International foot"]
+def _enum(cls, group, member):
+    """Enum access that works on both Qt5 and Qt6 builds of QGIS."""
+    return getattr(getattr(cls, group, cls), member)
 
+
+NUMBER_DOUBLE = _enum(QgsProcessingParameterNumber, "Type", "Double")
+
+UNIT_OPTIONS = ["Metre", "US survey foot", "International foot"]
 UNIT_BLOCKS = {
     0: (
         '<Metric areaUnit="squareMeter" linearUnit="meter" volumeUnit="cubicMeter" '
@@ -129,7 +135,7 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
             QgsProcessingParameterNumber(
                 self.CELL,
                 self.tr("Output cell size in map units (0 = native resolution)"),
-                type=QgsProcessingParameterNumber.Double,
+                type=NUMBER_DOUBLE,
                 defaultValue=0.0,
                 minValue=0.0,
             )
@@ -146,7 +152,7 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
             QgsProcessingParameterNumber(
                 self.ZOFFSET,
                 self.tr("Constant elevation shift to apply (map units)"),
-                type=QgsProcessingParameterNumber.Double,
+                type=NUMBER_DOUBLE,
                 defaultValue=0.0,
             )
         )
