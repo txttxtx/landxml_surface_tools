@@ -553,7 +553,13 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                 "Surface reproduces the raster exactly; no vertical difference "
                 "at any sampled node.",
             )
-        elif bias_tol > 0 and abs(bias) > bias_tol:
+        elif bias_tol <= 0:
+            self._log(
+                "INFO",
+                "Bias check skipped (tolerance 0). Measured bias is {:+.4f}; judge "
+                "it against your own tolerance.".format(bias),
+            )
+        elif abs(bias) > bias_tol:
             self._log(
                 "FAIL",
                 "Constant vertical bias of {:+.3f}. That is a vertical datum or "
