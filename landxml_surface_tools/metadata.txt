@@ -1,6 +1,8 @@
 [general]
 name=LandXML Surface Tools
 qgisMinimumVersion=3.22
+qgisMaximumVersion=4.99
+supportsQt6=True
 description=QGIS plugin to convert elevation rasters into LandXML TIN surfaces and run quality control on the result.
 version=1.0.2
 author=txttxtx
