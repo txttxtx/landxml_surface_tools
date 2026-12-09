@@ -30,4 +30,6 @@ deprecated=False
 server=False
 hasProcessingProvider=yes
 
-changelog=1.0.0 - Initial release.
+changelog=1.0.2 - QXmlStreamReader parser, Qt6 scoped enums, linear units
+    parameter for the converter, exact raster match reported as a pass.
+    1.0.0 - Initial release.
