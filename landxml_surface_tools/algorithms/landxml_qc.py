@@ -230,6 +230,8 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
         in_pnts = False
         in_faces = False
         malformed = 0
+        duplicates = 0
+        invisible = 0
 
         handle = QFile(path)
         if not handle.open(MODE_READONLY):
@@ -272,8 +274,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                     pid = str(attrs.value("id"))
                     parts = reader.readElementText().split()
                     try:
+                        key = int(pid)
+                        if key in points:
+                            duplicates += 1
                         # LandXML order: northing easting elevation
-                        points[int(pid)] = (
+                        points[key] = (
                             float(parts[1]),
                             float(parts[0]),
                             float(parts[2]),
@@ -281,7 +286,13 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                     except (ValueError, IndexError):
                         malformed += 1
                 elif tag == "F" and in_faces and len(surfaces) <= 1:
+                    hidden = str(attrs.value("i")).strip() == "1"
                     parts = reader.readElementText().split()
+                    if hidden:
+                        # i="1" marks an invisible face (a hole or outside the
+                        # boundary); it is not part of the surface.
+                        invisible += 1
+                        continue
                     try:
                         faces.append(
                             (int(parts[0]), int(parts[1]), int(parts[2]))
@@ -303,6 +314,18 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                 "WARN",
                 "{:,} <P> or <F> elements could not be read and were "
                 "skipped.".format(malformed),
+            )
+        if duplicates:
+            self._log(
+                "FAIL",
+                "{:,} point ids appear more than once; receiving software may "
+                "keep either copy.".format(duplicates),
+            )
+        if invisible:
+            self._log(
+                "INFO",
+                '{:,} faces are marked invisible (i="1") and were left out of '
+                "the checks.".format(invisible),
             )
 
         return points, faces, surfaces, surf_type, linear_unit
