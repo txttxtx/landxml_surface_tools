@@ -33,6 +33,7 @@ from qgis.core import (
     QgsProcessing,
     QgsProcessingAlgorithm,
     QgsProcessingException,
+    QgsProcessingParameterBand,
     QgsProcessingParameterCrs,
     QgsProcessingParameterEnum,
     QgsProcessingParameterFeatureSink,
@@ -76,6 +77,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
     SURFACE_CRS = "SURFACE_CRS"
     UNITS = "UNITS"
     RASTER = "RASTER"
+    BAND = "BAND"
     SAMPLE = "SAMPLE"
     BIAS_TOL = "BIAS_TOL"
     KEEP = "KEEP"
@@ -142,6 +144,15 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             QgsProcessingParameterRasterLayer(
                 self.RASTER,
                 self.tr("Source raster to compare against (optional)"),
+                optional=True,
+            )
+        )
+        self.addParameter(
+            QgsProcessingParameterBand(
+                self.BAND,
+                self.tr("Elevation band of the source raster"),
+                defaultValue=1,
+                parentLayerParameterName=self.RASTER,
                 optional=True,
             )
         )
@@ -445,7 +456,9 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                     "bridge nodata holes and give misleading cut/fill inside them.",
                 )
 
-    def _compare(self, points, raster, surface_crs, max_sample, bias_tol, keep, sink):
+    def _compare(
+        self, points, raster, band, surface_crs, max_sample, bias_tol, keep, sink
+    ):
         provider = raster.dataProvider()
         r_extent = raster.extent()
         r_crs = raster.crs()
@@ -487,7 +500,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             if r_extent.contains(alt):
                 swapped_inside += 1
 
-            val, ok = provider.sample(pt, 1)
+            val, ok = provider.sample(pt, band)
             if ok and val is not None and not math.isnan(val):
                 records.append((x, y, z, float(val), z - float(val)))
             if i % 5000 == 0:
@@ -626,6 +639,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
         surface_crs = self.parameterAsCrs(parameters, self.SURFACE_CRS, context)
         expected_idx = self.parameterAsEnum(parameters, self.UNITS, context)
         raster = self.parameterAsRasterLayer(parameters, self.RASTER, context)
+        band = self.parameterAsInt(parameters, self.BAND, context) or 1
         max_sample = self.parameterAsInt(parameters, self.SAMPLE, context)
         bias_tol = self.parameterAsDouble(parameters, self.BIAS_TOL, context)
         keep = self.parameterAsInt(parameters, self.KEEP, context)
@@ -667,7 +681,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             feedback.pushInfo("")
             feedback.pushInfo(self.tr("--- Against source raster ---"))
             self._compare(
-                points, raster, surface_crs, max_sample, bias_tol, keep, sink
+                points, raster, band, surface_crs, max_sample, bias_tol, keep, sink
             )
         elif raster is None:
             self._log(
