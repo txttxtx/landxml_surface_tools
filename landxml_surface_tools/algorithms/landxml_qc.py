@@ -10,6 +10,7 @@ QGIS, streams the file instead of loading it whole, and does not resolve
 external entities.
 """
 
+import html
 import math
 import os
 
@@ -593,11 +594,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             rows.append(
                 '<tr><td style="color:{};white-space:nowrap;padding-right:12px;'
                 'vertical-align:top"><b>{}</b></td><td style="padding-bottom:4px">'
-                "{}</td></tr>".format(colour, label, text)
+                "{}</td></tr>".format(colour, label, html.escape(text))
             )
         verdict = "FAILED" if self._failed else "All checks passed"
         colour = "#c0392b" if self._failed else "#1e8449"
-        html = (
+        page = (
             "<html><head><meta charset='utf-8'><title>LandXML QC</title></head>"
             "<body style='font-family:sans-serif'>"
             "<h2>LandXML QC report</h2>"
@@ -605,11 +606,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             "<h3 style='color:{}'>{}</h3>"
             "<table style='border-collapse:collapse'>{}</table>"
             "</body></html>".format(
-                os.path.basename(source), colour, verdict, "".join(rows)
+                html.escape(os.path.basename(source)), colour, verdict, "".join(rows)
             )
         )
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(html)
+            fh.write(page)
 
     # ------------------------------------------------------------------- main
 
