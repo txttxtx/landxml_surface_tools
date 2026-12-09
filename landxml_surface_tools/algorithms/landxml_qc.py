@@ -10,6 +10,7 @@ QGIS, streams the file instead of loading it whole, and does not resolve
 external entities.
 """
 
+import html
 import math
 import os
 
@@ -32,6 +33,7 @@ from qgis.core import (
     QgsProcessing,
     QgsProcessingAlgorithm,
     QgsProcessingException,
+    QgsProcessingParameterBand,
     QgsProcessingParameterCrs,
     QgsProcessingParameterEnum,
     QgsProcessingParameterFeatureSink,
@@ -43,6 +45,8 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from ._compat import qt_enum
+
 # Expected-unit parameter options and the LandXML linearUnit values they map to.
 UNIT_OPTIONS = ["Any (report only)", "Metre", "US survey foot", "International foot"]
 UNIT_EXPECTED = {1: "meter", 2: "ussurveyfoot", 3: "foot"}
@@ -50,19 +54,13 @@ UNIT_EXPECTED = {1: "meter", 2: "ussurveyfoot", 3: "foot"}
 M_TO_FTUS = 3937.0 / 1200.0  # 3.28083333...
 RATIO_TOL = 0.02             # how close a ratio must be to flag a unit mismatch
 
-
-def _enum(cls, group, member):
-    """Enum access that works on both PyQt5 and PyQt6 (Qt5 / Qt6 builds)."""
-    return getattr(getattr(cls, group, cls), member)
-
-
-TOKEN_START = _enum(QXmlStreamReader, "TokenType", "StartElement")
-TOKEN_END = _enum(QXmlStreamReader, "TokenType", "EndElement")
-MODE_READONLY = _enum(QIODevice, "OpenModeFlag", "ReadOnly")
-NUMBER_INTEGER = _enum(QgsProcessingParameterNumber, "Type", "Integer")
-NUMBER_DOUBLE = _enum(QgsProcessingParameterNumber, "Type", "Double")
-WKB_POINT = _enum(QgsWkbTypes, "Type", "Point")
-SOURCE_VECTOR_POINT = _enum(QgsProcessing, "SourceType", "TypeVectorPoint")
+TOKEN_START = qt_enum(QXmlStreamReader, "TokenType", "StartElement")
+TOKEN_END = qt_enum(QXmlStreamReader, "TokenType", "EndElement")
+MODE_READONLY = qt_enum(QIODevice, "OpenModeFlag", "ReadOnly")
+NUMBER_INTEGER = qt_enum(QgsProcessingParameterNumber, "Type", "Integer")
+NUMBER_DOUBLE = qt_enum(QgsProcessingParameterNumber, "Type", "Double")
+WKB_POINT = qt_enum(QgsWkbTypes, "Type", "Point")
+SOURCE_VECTOR_POINT = qt_enum(QgsProcessing, "SourceType", "TypeVectorPoint")
 
 # QgsField takes QMetaType on Qt6 builds, where QVariant.Type no longer exists.
 try:
@@ -79,6 +77,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
     SURFACE_CRS = "SURFACE_CRS"
     UNITS = "UNITS"
     RASTER = "RASTER"
+    BAND = "BAND"
     SAMPLE = "SAMPLE"
     BIAS_TOL = "BIAS_TOL"
     KEEP = "KEEP"
@@ -145,6 +144,15 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             QgsProcessingParameterRasterLayer(
                 self.RASTER,
                 self.tr("Source raster to compare against (optional)"),
+                optional=True,
+            )
+        )
+        self.addParameter(
+            QgsProcessingParameterBand(
+                self.BAND,
+                self.tr("Elevation band of the source raster"),
+                defaultValue=1,
+                parentLayerParameterName=self.RASTER,
                 optional=True,
             )
         )
@@ -222,6 +230,8 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
         in_pnts = False
         in_faces = False
         malformed = 0
+        duplicates = 0
+        invisible = 0
 
         handle = QFile(path)
         if not handle.open(MODE_READONLY):
@@ -264,8 +274,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                     pid = str(attrs.value("id"))
                     parts = reader.readElementText().split()
                     try:
+                        key = int(pid)
+                        if key in points:
+                            duplicates += 1
                         # LandXML order: northing easting elevation
-                        points[int(pid)] = (
+                        points[key] = (
                             float(parts[1]),
                             float(parts[0]),
                             float(parts[2]),
@@ -273,7 +286,13 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                     except (ValueError, IndexError):
                         malformed += 1
                 elif tag == "F" and in_faces and len(surfaces) <= 1:
+                    hidden = str(attrs.value("i")).strip() == "1"
                     parts = reader.readElementText().split()
+                    if hidden:
+                        # i="1" marks an invisible face (a hole or outside the
+                        # boundary); it is not part of the surface.
+                        invisible += 1
+                        continue
                     try:
                         faces.append(
                             (int(parts[0]), int(parts[1]), int(parts[2]))
@@ -295,6 +314,18 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                 "WARN",
                 "{:,} <P> or <F> elements could not be read and were "
                 "skipped.".format(malformed),
+            )
+        if duplicates:
+            self._log(
+                "FAIL",
+                "{:,} point ids appear more than once; receiving software may "
+                "keep either copy.".format(duplicates),
+            )
+        if invisible:
+            self._log(
+                "INFO",
+                '{:,} faces are marked invisible (i="1") and were left out of '
+                "the checks.".format(invisible),
             )
 
         return points, faces, surfaces, surf_type, linear_unit
@@ -407,7 +438,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                 zs.min(), zs.max(), zs.mean()
             ),
         )
-        if abs(xs.max()) < 400 and abs(ys.max()) < 400:
+        looks_geographic = (
+            xs.min() >= -180 and xs.max() <= 360 and ys.min() >= -90 and ys.max() <= 90
+        )
+        # A projected site spans metres or feet; under 2 units across means degrees.
+        if looks_geographic and np.ptp(xs) < 2 and np.ptp(ys) < 2:
             self._log(
                 "WARN",
                 "Coordinates look like degrees. A LandXML surface should be in "
@@ -431,7 +466,16 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             else:
                 areas.append(area)
         if zero:
-            self._log("FAIL", "{:,} triangles have zero plan area.".format(zero))
+            if step > 1:
+                self._log(
+                    "FAIL",
+                    "{:,} of {:,} sampled triangles have zero plan area (about "
+                    "{:,} in the whole surface).".format(
+                        zero, len(faces[::step]), zero * step
+                    ),
+                )
+            else:
+                self._log("FAIL", "{:,} triangles have zero plan area.".format(zero))
         if areas:
             arr = np.array(areas)
             med = float(np.median(arr))
@@ -448,7 +492,9 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                     "bridge nodata holes and give misleading cut/fill inside them.",
                 )
 
-    def _compare(self, points, raster, surface_crs, max_sample, bias_tol, keep, sink):
+    def _compare(
+        self, points, raster, band, surface_crs, max_sample, bias_tol, keep, sink
+    ):
         provider = raster.dataProvider()
         r_extent = raster.extent()
         r_crs = raster.crs()
@@ -490,7 +536,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             if r_extent.contains(alt):
                 swapped_inside += 1
 
-            val, ok = provider.sample(pt, 1)
+            val, ok = provider.sample(pt, band)
             if ok and val is not None and not math.isnan(val):
                 records.append((x, y, z, float(val), z - float(val)))
             if i % 5000 == 0:
@@ -557,7 +603,13 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                 "Surface reproduces the raster exactly; no vertical difference "
                 "at any sampled node.",
             )
-        elif bias_tol > 0 and abs(bias) > bias_tol:
+        elif bias_tol <= 0:
+            self._log(
+                "INFO",
+                "Bias check skipped (tolerance 0). Measured bias is {:+.4f}; judge "
+                "it against your own tolerance.".format(bias),
+            )
+        elif abs(bias) > bias_tol:
             self._log(
                 "FAIL",
                 "Constant vertical bias of {:+.3f}. That is a vertical datum or "
@@ -591,11 +643,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             rows.append(
                 '<tr><td style="color:{};white-space:nowrap;padding-right:12px;'
                 'vertical-align:top"><b>{}</b></td><td style="padding-bottom:4px">'
-                "{}</td></tr>".format(colour, label, text)
+                "{}</td></tr>".format(colour, label, html.escape(text))
             )
         verdict = "FAILED" if self._failed else "All checks passed"
         colour = "#c0392b" if self._failed else "#1e8449"
-        html = (
+        page = (
             "<html><head><meta charset='utf-8'><title>LandXML QC</title></head>"
             "<body style='font-family:sans-serif'>"
             "<h2>LandXML QC report</h2>"
@@ -603,11 +655,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             "<h3 style='color:{}'>{}</h3>"
             "<table style='border-collapse:collapse'>{}</table>"
             "</body></html>".format(
-                os.path.basename(source), colour, verdict, "".join(rows)
+                html.escape(os.path.basename(source)), colour, verdict, "".join(rows)
             )
         )
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(html)
+            fh.write(page)
 
     # ------------------------------------------------------------------- main
 
@@ -623,6 +675,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
         surface_crs = self.parameterAsCrs(parameters, self.SURFACE_CRS, context)
         expected_idx = self.parameterAsEnum(parameters, self.UNITS, context)
         raster = self.parameterAsRasterLayer(parameters, self.RASTER, context)
+        band = self.parameterAsInt(parameters, self.BAND, context) or 1
         max_sample = self.parameterAsInt(parameters, self.SAMPLE, context)
         bias_tol = self.parameterAsDouble(parameters, self.BIAS_TOL, context)
         keep = self.parameterAsInt(parameters, self.KEEP, context)
@@ -664,7 +717,7 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             feedback.pushInfo("")
             feedback.pushInfo(self.tr("--- Against source raster ---"))
             self._compare(
-                points, raster, surface_crs, max_sample, bias_tol, keep, sink
+                points, raster, band, surface_crs, max_sample, bias_tol, keep, sink
             )
         elif raster is None:
             self._log(
