@@ -30,6 +30,7 @@ from qgis.core import (
     QgsProcessingParameterNumber,
     QgsProcessingParameterRasterLayer,
     QgsProcessingParameterString,
+    QgsRectangle,
 )
 
 from ._compat import qt_enum
@@ -203,8 +204,15 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
         res_x = cell if cell > 0 else layer.rasterUnitsPerPixelX()
         res_y = cell if cell > 0 else layer.rasterUnitsPerPixelY()
 
-        cols = max(2, int(math.floor(extent.width() / res_x)))
-        rows = max(2, int(math.floor(extent.height() / res_y)))
+        if cell <= 0:
+            # At native resolution, align nodes with the source pixel centres.
+            # An unaligned area of interest would put every node up to half a
+            # pixel away from the pixel its elevation comes from.
+            extent = self._snap_to_grid(extent, layer.extent(), res_x, res_y)
+
+        # The epsilon absorbs float error when the width is a whole number of cells.
+        cols = max(2, int(math.floor(extent.width() / res_x + 1e-6)))
+        rows = max(2, int(math.floor(extent.height() / res_y + 1e-6)))
 
         if cols * rows > self.MAX_POINTS:
             raise QgsProcessingException(
@@ -215,9 +223,11 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
                 ).format(cols * rows, self.MAX_POINTS)
             )
 
+        step_x = extent.width() / cols
+        step_y = extent.height() / rows
         feedback.pushInfo(
-            self.tr("Sampling {} x {} nodes at {:.3f} {}").format(
-                cols, rows, res_x, unit_label
+            self.tr("Sampling {} x {} nodes at {:.3f} x {:.3f} {}").format(
+                cols, rows, step_x, step_y, unit_label
             )
         )
 
@@ -226,8 +236,6 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
         if block is None or not block.isValid():
             raise QgsProcessingException(self.tr("Could not read the raster band."))
 
-        step_x = extent.width() / cols
-        step_y = extent.height() / rows
         x0 = extent.xMinimum() + step_x / 2.0
         y0 = extent.yMaximum() - step_y / 2.0
 
@@ -363,6 +371,18 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
             self.tr("Run the QC tool on the result before sending it to the field.")
         )
         return {self.OUTPUT: out_path}
+
+    @staticmethod
+    def _snap_to_grid(extent, layer_extent, res_x, res_y):
+        """Grow extent outwards to the raster's pixel edges (stays inside the raster)."""
+        ox = layer_extent.xMinimum()
+        oy = layer_extent.yMaximum()
+        eps = 1e-6
+        x_min = ox + math.floor((extent.xMinimum() - ox) / res_x + eps) * res_x
+        x_max = ox + math.ceil((extent.xMaximum() - ox) / res_x - eps) * res_x
+        y_max = oy - math.floor((oy - extent.yMaximum()) / res_y + eps) * res_y
+        y_min = oy - math.ceil((oy - extent.yMinimum()) / res_y - eps) * res_y
+        return QgsRectangle(x_min, y_min, x_max, y_max)
 
     @staticmethod
     def _xml_escape(text):
