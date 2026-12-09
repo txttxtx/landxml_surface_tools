@@ -43,6 +43,8 @@ from qgis.core import (
     QgsWkbTypes,
 )
 
+from ._compat import qt_enum
+
 # Expected-unit parameter options and the LandXML linearUnit values they map to.
 UNIT_OPTIONS = ["Any (report only)", "Metre", "US survey foot", "International foot"]
 UNIT_EXPECTED = {1: "meter", 2: "ussurveyfoot", 3: "foot"}
@@ -50,19 +52,13 @@ UNIT_EXPECTED = {1: "meter", 2: "ussurveyfoot", 3: "foot"}
 M_TO_FTUS = 3937.0 / 1200.0  # 3.28083333...
 RATIO_TOL = 0.02             # how close a ratio must be to flag a unit mismatch
 
-
-def _enum(cls, group, member):
-    """Enum access that works on both PyQt5 and PyQt6 (Qt5 / Qt6 builds)."""
-    return getattr(getattr(cls, group, cls), member)
-
-
-TOKEN_START = _enum(QXmlStreamReader, "TokenType", "StartElement")
-TOKEN_END = _enum(QXmlStreamReader, "TokenType", "EndElement")
-MODE_READONLY = _enum(QIODevice, "OpenModeFlag", "ReadOnly")
-NUMBER_INTEGER = _enum(QgsProcessingParameterNumber, "Type", "Integer")
-NUMBER_DOUBLE = _enum(QgsProcessingParameterNumber, "Type", "Double")
-WKB_POINT = _enum(QgsWkbTypes, "Type", "Point")
-SOURCE_VECTOR_POINT = _enum(QgsProcessing, "SourceType", "TypeVectorPoint")
+TOKEN_START = qt_enum(QXmlStreamReader, "TokenType", "StartElement")
+TOKEN_END = qt_enum(QXmlStreamReader, "TokenType", "EndElement")
+MODE_READONLY = qt_enum(QIODevice, "OpenModeFlag", "ReadOnly")
+NUMBER_INTEGER = qt_enum(QgsProcessingParameterNumber, "Type", "Integer")
+NUMBER_DOUBLE = qt_enum(QgsProcessingParameterNumber, "Type", "Double")
+WKB_POINT = qt_enum(QgsWkbTypes, "Type", "Point")
+SOURCE_VECTOR_POINT = qt_enum(QgsProcessing, "SourceType", "TypeVectorPoint")
 
 # QgsField takes QMetaType on Qt6 builds, where QVariant.Type no longer exists.
 try:

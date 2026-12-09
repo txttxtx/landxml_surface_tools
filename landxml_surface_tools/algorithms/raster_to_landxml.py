@@ -32,12 +32,10 @@ from qgis.core import (
     QgsProcessingParameterString,
 )
 
-def _enum(cls, group, member):
-    """Enum access that works on both Qt5 and Qt6 builds of QGIS."""
-    return getattr(getattr(cls, group, cls), member)
+from ._compat import qt_enum
 
 
-NUMBER_DOUBLE = _enum(QgsProcessingParameterNumber, "Type", "Double")
+NUMBER_DOUBLE = qt_enum(QgsProcessingParameterNumber, "Type", "Double")
 
 UNIT_OPTIONS = ["Metre", "US survey foot", "International foot"]
 UNIT_BLOCKS = {
