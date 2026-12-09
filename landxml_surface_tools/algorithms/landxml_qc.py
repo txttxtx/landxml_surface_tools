@@ -438,7 +438,11 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
                 zs.min(), zs.max(), zs.mean()
             ),
         )
-        if abs(xs.max()) < 400 and abs(ys.max()) < 400:
+        looks_geographic = (
+            xs.min() >= -180 and xs.max() <= 360 and ys.min() >= -90 and ys.max() <= 90
+        )
+        # A projected site spans metres or feet; under 2 units across means degrees.
+        if looks_geographic and np.ptp(xs) < 2 and np.ptp(ys) < 2:
             self._log(
                 "WARN",
                 "Coordinates look like degrees. A LandXML surface should be in "
@@ -462,7 +466,16 @@ class LandXmlQcAlgorithm(QgsProcessingAlgorithm):
             else:
                 areas.append(area)
         if zero:
-            self._log("FAIL", "{:,} triangles have zero plan area.".format(zero))
+            if step > 1:
+                self._log(
+                    "FAIL",
+                    "{:,} of {:,} sampled triangles have zero plan area (about "
+                    "{:,} in the whole surface).".format(
+                        zero, len(faces[::step]), zero * step
+                    ),
+                )
+            else:
+                self._log("FAIL", "{:,} triangles have zero plan area.".format(zero))
         if areas:
             arr = np.array(areas)
             med = float(np.median(arr))
