@@ -17,6 +17,7 @@ projection still stores metres.
 """
 
 import math
+import os
 from datetime import datetime
 
 from qgis.PyQt.QtCore import QCoreApplication
@@ -301,7 +302,7 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
             f.write("        <Pnts>\n")
             for r in range(rows):
                 if feedback.isCanceled():
-                    return {}
+                    return self._discard(out_path)
                 y = y0 - r * step_y
                 row_ids = ids[r]
                 row_z = zvals[r]
@@ -322,7 +323,7 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
             f.write("        <Faces>\n")
             for r in range(rows - 1):
                 if feedback.isCanceled():
-                    return {}
+                    return self._discard(out_path)
                 top = ids[r]
                 bottom = ids[r + 1]
                 chunk = []
@@ -358,6 +359,7 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
             f.write("</LandXML>\n")
 
         if face_count == 0:
+            self._discard(out_path)
             raise QgsProcessingException(
                 self.tr("No triangles could be built; the raster may be all nodata.")
             )
@@ -383,6 +385,15 @@ class RasterToLandXmlAlgorithm(QgsProcessingAlgorithm):
         y_max = oy - math.floor((oy - extent.yMaximum()) / res_y + eps) * res_y
         y_min = oy - math.ceil((oy - extent.yMinimum()) / res_y - eps) * res_y
         return QgsRectangle(x_min, y_min, x_max, y_max)
+
+    @staticmethod
+    def _discard(path):
+        """Remove a half-written output so no invalid LandXML is left behind."""
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return {}
 
     @staticmethod
     def _xml_escape(text):
